@@ -247,6 +247,7 @@ defaults = {
     "cfg_enable_hybrid": True,
     "cfg_enable_reranker": True,
     "cfg_enable_weighting": True,
+    "ragbench_last_report": None,
 }
 
 for key, val in defaults.items():
@@ -276,7 +277,7 @@ with st.sidebar:
     # Navigation Radio
     nav_selection = st.radio(
         "Navigation",
-        options=["💬 Codebase Chat", "📊 Repository Dashboard", "📁 Code Explorer", "⚙️ Settings"],
+        options=["💬 Codebase Chat", "📊 Repository Dashboard", "📁 Code Explorer", "📈 RAGBench", "⚙️ Settings"],
         label_visibility="collapsed",
     )
 
@@ -799,3 +800,281 @@ elif nav_selection == "⚙️ Settings":
         - **Max Context Budget:** `{settings.MAX_CONTEXT_CHARS:,} characters`
         """
     )
+
+
+# ---------------------------------------------------------------------------
+# VIEW 5: RAGBench Evaluation Dashboard
+# ---------------------------------------------------------------------------
+elif nav_selection == "📈 RAGBench":
+    import json as _json
+    from backend.app.eval.dataset_loader import load_dataset
+    from backend.app.eval.regression import compare_runs, format_comparison_markdown
+    from backend.app.eval.runner import DEFAULT_RUNS_DIR, RagBenchRunner, export_report_csv
+    from backend.app.eval.schemas import BenchmarkDataset
+
+    st.markdown(
+        """
+        <div class="app-header">
+            <div>
+                <h1 class="app-title">📈 RAGBench Evaluation & Benchmarking</h1>
+                <p class="app-tagline">Measure retrieval accuracy, citation grounding, answer faithfulness, and stage latencies.</p>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    runner = RagBenchRunner(runs_dir=DEFAULT_RUNS_DIR)
+    default_ds_path = Path("backend/app/eval/datasets/self_repo_benchmark.json")
+
+    # 1. Dataset & Run Configuration Panel
+    with st.container(border=True):
+        st.markdown("##### 🧪 Benchmark Configuration")
+        cfg_col1, cfg_col2, cfg_col3 = st.columns([2, 1, 1])
+
+        with cfg_col1:
+            ds_source = st.selectbox(
+                "Benchmark Dataset",
+                options=["Built-in Golden Dataset (30 questions)", "Upload Custom Dataset (.json)"],
+            )
+            custom_ds_file = None
+            if ds_source == "Upload Custom Dataset (.json)":
+                custom_ds_file = st.file_uploader("Upload RAGBench JSON", type=["json"], key="ragbench_ds_upload")
+
+            target_repo = st.text_input(
+                "Target Repository Path",
+                value=str(st.session_state.repo_root or "."),
+                help="Local path to the repository matching the benchmark dataset.",
+            )
+
+        with cfg_col2:
+            rb_offline = st.toggle("Offline Mode (Retrieval Only)", value=True, help="Skip Gemini generation for fast offline retrieval evaluation.")
+            rb_hybrid = st.toggle("Hybrid (FAISS + BM25)", value=True)
+            rb_reranker = st.toggle("Cross-Encoder Reranker", value=True)
+            rb_weighting = st.toggle("Query-Intent Weighting", value=True)
+
+        with cfg_col3:
+            rb_top_k = st.slider("Base top_k", min_value=1, max_value=15, value=5)
+            rb_rrf_k = st.number_input("RRF_K", min_value=1, max_value=200, value=60, step=10)
+            rb_rerank_cap = st.number_input("Reranker Candidate Cap", min_value=5, max_value=100, value=25, step=5)
+            rb_llm_judge = st.toggle("Supplementary LLM Judge", value=False, disabled=rb_offline)
+
+        run_btn = st.button("🚀 Run Benchmark", type="primary", use_container_width=True)
+
+    if run_btn:
+        try:
+            if ds_source == "Upload Custom Dataset (.json)":
+                if custom_ds_file is None:
+                    st.error("Please upload a custom benchmark JSON file first.")
+                    st.stop()
+                ds = BenchmarkDataset.model_validate(_json.loads(custom_ds_file.getvalue().decode("utf-8")))
+            else:
+                ds = load_dataset(default_ds_path)
+
+            api_key = get_api_key()
+            gemini_svc = GeminiService(api_key=api_key) if (not rb_offline and api_key) else None
+
+            with st.spinner(f"Running RAGBench on {len(ds.records)} questions..."):
+                report = runner.run_benchmark(
+                    dataset=ds,
+                    repo_path=target_repo,
+                    top_k=int(rb_top_k),
+                    enable_hybrid=rb_hybrid,
+                    enable_reranker=rb_reranker,
+                    enable_weighting=rb_weighting,
+                    rrf_k=int(rb_rrf_k),
+                    reranker_max_candidates=int(rb_rerank_cap),
+                    offline_mode=rb_offline,
+                    use_llm_judge=rb_llm_judge,
+                )
+            st.session_state.ragbench_last_report = report
+            st.success(f"Completed run `{report.run_id}` ({report.passed_questions}/{report.total_questions} passed).")
+        except Exception as exc:
+            st.error(f"Benchmark run failed: {exc}")
+
+    # Load active report (latest session run or selected saved run)
+    saved_runs = runner.list_runs()
+    active_report = st.session_state.ragbench_last_report
+    if saved_runs:
+        selected_run_id = st.selectbox(
+            "View Saved Benchmark Run",
+            options=saved_runs,
+            index=0,
+        )
+        if active_report is None or active_report.run_id != selected_run_id:
+            try:
+                active_report = runner.load_report(selected_run_id)
+            except Exception:
+                pass
+
+    if active_report is not None:
+        st.divider()
+        st.markdown(f"#### 📋 Scorecard — `{active_report.run_id}`")
+
+        agg_r = active_report.aggregate_retrieval
+        agg_a = active_report.aggregate_answer_quality
+        lat = active_report.latency_stats
+        total_lat = lat.get("total_query_sec")
+
+        c1, c2, c3, c4, c5 = st.columns(5)
+        cards = [
+            (c1, f"{active_report.passed_questions}/{active_report.total_questions}", "Pass Rate"),
+            (c2, f"{agg_r.get('mean_recall_at_k', 0.0):.2%}", "Mean Recall@K"),
+            (c3, f"{agg_r.get('mean_mrr', 0.0):.3f}", "Mean MRR"),
+            (
+                c4,
+                f"{agg_a.get('mean_citation_context_validity', 0.0):.2%}" if agg_a else "Offline",
+                "Citation Validity",
+            ),
+            (
+                c5,
+                f"{total_lat.mean_sec:.2f}s / {total_lat.p95_sec:.2f}s" if total_lat else "N/A",
+                "Mean / p95 Latency",
+            ),
+        ]
+        for col, val, label in cards:
+            with col:
+                st.markdown(
+                    f"""
+                    <div class="metric-card">
+                        <div class="metric-value">{val}</div>
+                        <div class="metric-label">{label}</div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+        # Export buttons
+        exp_col1, exp_col2 = st.columns(2)
+        with exp_col1:
+            st.download_button(
+                "⬇️ Export Report (JSON)",
+                data=active_report.model_dump_json(indent=2),
+                file_name=f"{active_report.run_id}.json",
+                mime="application/json",
+                use_container_width=True,
+            )
+        with exp_col2:
+            st.download_button(
+                "⬇️ Export Results (CSV)",
+                data=export_report_csv(active_report),
+                file_name=f"{active_report.run_id}.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+
+        # Charts: Retrieval Metrics & Stage Latencies
+        chart_col1, chart_col2 = st.columns(2)
+        with chart_col1:
+            st.markdown("##### 🎯 Retrieval Metrics (Final)")
+            ret_chart_data = {
+                "Recall@K": agg_r.get("mean_recall_at_k", 0.0),
+                "Precision@K": agg_r.get("mean_precision_at_k", 0.0),
+                "MRR": agg_r.get("mean_mrr", 0.0),
+                "File Hit": agg_r.get("mean_file_hit_rate", 0.0),
+                "Symbol Hit": agg_r.get("mean_symbol_hit_rate", 0.0),
+                "Source Code %": agg_r.get("mean_source_code_rate", 0.0),
+            }
+            st.bar_chart(ret_chart_data)
+
+        with chart_col2:
+            st.markdown("##### ⏱️ Per-Stage Mean Latency (sec)")
+            lat_chart_data = {
+                stage.replace("_sec", ""): summary.mean_sec
+                for stage, summary in lat.items()
+                if stage != "total_query_sec"
+            }
+            if lat_chart_data:
+                st.bar_chart(lat_chart_data)
+            else:
+                st.info("No per-stage latency data recorded.")
+
+        # Citation validation summary (when online)
+        if agg_a:
+            st.markdown("##### 📎 Citation & Answer Quality Summary")
+            aq_col1, aq_col2, aq_col3, aq_col4 = st.columns(4)
+            aq_col1.metric("Path Validity", f"{agg_a.get('mean_citation_path_validity', 0.0):.2%}")
+            aq_col2.metric("Line-Range Validity", f"{agg_a.get('mean_citation_line_range_validity', 0.0):.2%}")
+            aq_col3.metric("Faithfulness", f"{agg_a.get('mean_faithfulness', 0.0):.2%}")
+            aq_col4.metric("Completeness", f"{agg_a.get('mean_completeness', 0.0):.2%}")
+
+        # Failed-question & individual-question inspector
+        st.divider()
+        st.markdown("##### 🔍 Question-Level Inspector")
+        f_col1, f_col2 = st.columns(2)
+        with f_col1:
+            status_filter = st.selectbox("Filter by Status", ["All", "Failed Only", "Passed Only"])
+        with f_col2:
+            categories = ["All"] + sorted({r.category for r in active_report.results})
+            cat_filter = st.selectbox("Filter by Category", categories)
+
+        filtered_results = active_report.results
+        if status_filter == "Failed Only":
+            filtered_results = [r for r in filtered_results if not r.passed]
+        elif status_filter == "Passed Only":
+            filtered_results = [r for r in filtered_results if r.passed]
+        if cat_filter != "All":
+            filtered_results = [r for r in filtered_results if r.category == cat_filter]
+
+        st.caption(f"Showing {len(filtered_results)} of {len(active_report.results)} questions")
+        for qr in filtered_results:
+            icon = "✅" if qr.passed else "❌"
+            with st.expander(f"{icon} [{qr.question_id}] ({qr.category} · {qr.difficulty}) {qr.question}"):
+                if qr.failure_reason:
+                    st.error(f"Failure Reason: {qr.failure_reason}")
+                q_c1, q_c2 = st.columns(2)
+                with q_c1:
+                    st.markdown(f"**Retrieved Files:** `{qr.final_metrics.retrieved_files}`")
+                    st.markdown(f"**Retrieved Symbols Found:** `{qr.final_metrics.retrieved_symbols}`")
+                    st.markdown(f"**Expected File Ranks:** `{qr.retrieved_ranks}`")
+                with q_c2:
+                    st.markdown(
+                        f"**Recall@K:** `{qr.final_metrics.recall_at_k:.2f}` | "
+                        f"**MRR:** `{qr.final_metrics.mrr:.2f}` | "
+                        f"**Symbol Hit:** `{qr.final_metrics.symbol_hit_rate:.2f}`"
+                    )
+                    st.markdown(f"**Latencies (sec):** `{qr.latencies}`")
+
+                if qr.stage_metrics:
+                    stage_rows = [
+                        {
+                            "Stage": sname,
+                            "Recall@K": sm.recall_at_k,
+                            "Precision@K": sm.precision_at_k,
+                            "MRR": sm.mrr,
+                            "File Hit": sm.file_hit_rate,
+                            "Symbol Hit": sm.symbol_hit_rate,
+                        }
+                        for sname, sm in qr.stage_metrics.items()
+                    ]
+                    st.dataframe(stage_rows, use_container_width=True)
+
+                if qr.answer_quality:
+                    cv = qr.answer_quality.citation_validation
+                    st.markdown(
+                        f"**Citations:** {cv.supported_by_context_count}/{cv.total_citations} context-valid "
+                        f"| **Faithfulness:** `{qr.answer_quality.faithfulness_score:.2f}` "
+                        f"| **Completeness:** `{qr.answer_quality.completeness_score:.2f}`"
+                    )
+                    if cv.invalid_citations:
+                        st.warning(f"Invalid citations: {cv.invalid_citations}")
+                if qr.generated_answer:
+                    st.markdown("**Generated Answer:**")
+                    st.markdown(qr.generated_answer)
+
+    # Historical Regression Comparison
+    if len(saved_runs) >= 2:
+        st.divider()
+        st.markdown("##### 📉 Historical Regression Comparison")
+        cmp_c1, cmp_c2 = st.columns(2)
+        with cmp_c1:
+            base_id = st.selectbox("Baseline Run", options=saved_runs, index=min(1, len(saved_runs) - 1))
+        with cmp_c2:
+            cand_id = st.selectbox("Candidate Run", options=saved_runs, index=0)
+
+        if st.button("⚖️ Compare Runs"):
+            try:
+                comp = compare_runs(runner.load_report(base_id), runner.load_report(cand_id))
+                st.markdown(format_comparison_markdown(comp))
+            except Exception as exc:
+                st.error(f"Comparison failed: {exc}")

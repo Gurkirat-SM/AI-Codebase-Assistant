@@ -230,6 +230,10 @@ class RagService:
         file_filter: Optional[str] = None,
         enable_reranker: Optional[bool] = None,
         enable_hybrid: Optional[bool] = None,
+        enable_weighting: Optional[bool] = None,
+        rrf_k: Optional[int] = None,
+        reranker_max_candidates: Optional[int] = None,
+        stage_collector: Optional[Dict[str, List[QueryResult]]] = None,
     ) -> QueryResponse:
         """Perform code-aware hybrid search (dense vector + BM25 keyword)
         with Reciprocal Rank Fusion, query-dependent weighting, and cross-encoder reranking.
@@ -241,6 +245,7 @@ class RagService:
         from backend.app.services.weighting import detect_query_intent, determine_adaptive_top_k
         use_hybrid = enable_hybrid if enable_hybrid is not None else settings.ENABLE_HYBRID_SEARCH
         use_reranker = enable_reranker if enable_reranker is not None else settings.ENABLE_RERANKER
+        use_weighting = enable_weighting if enable_weighting is not None else settings.ENABLE_FILE_TYPE_WEIGHTING
 
         t_total_start = time.perf_counter()
         latencies: Dict[str, float] = {}
@@ -248,11 +253,18 @@ class RagService:
         effective_top_k = determine_adaptive_top_k(query, top_k)
         candidate_k = max(effective_top_k * 4, settings.RERANKER_TOP_N_CANDIDATES)
         # Hard cap on candidates sent to cross-encoder to control O(n) inference cost
-        reranker_max = getattr(settings, "RERANKER_MAX_CANDIDATES", 25)
+        reranker_max = (
+            reranker_max_candidates
+            if reranker_max_candidates is not None
+            else getattr(settings, "RERANKER_MAX_CANDIDATES", 25)
+        )
 
-        # 1. Vector Search
-        t_vec_start = time.perf_counter()
+        # 1. Query Embedding + Vector Search
+        t_embed_start = time.perf_counter()
         query_vector = self.embedder.embed_query(query)
+        latencies["embedding_sec"] = round(time.perf_counter() - t_embed_start, 4)
+
+        t_vec_start = time.perf_counter()
         vector_results: List[QueryResult] = self.vector_store.search(
             query_vector=query_vector,
             top_k=candidate_k,
@@ -260,6 +272,8 @@ class RagService:
             file_filter=file_filter,
         )
         latencies["vector_retrieval_sec"] = round(time.perf_counter() - t_vec_start, 4)
+        if stage_collector is not None:
+            stage_collector["vector"] = list(vector_results[:effective_top_k])
 
         # 2. BM25 Keyword Search & Targeted Symbol Retrieval
         bm25_results = []
@@ -440,18 +454,43 @@ class RagService:
                                 seen_bm25_ids.add(chunk.chunk_id)
 
             latencies["bm25_retrieval_sec"] = round(time.perf_counter() - t_bm25_start, 4)
+            if stage_collector is not None:
+                stage_collector["bm25"] = [
+                    QueryResult(chunk=c, score=min(1.0, max(0.0, float(s))))
+                    for c, s in bm25_results[:effective_top_k]
+                ]
 
         # 3. Hybrid Fusion via Reciprocal Rank Fusion (RRF) with file-type weighting
         t_fusion_start = time.perf_counter()
         if use_hybrid and bm25_results:
+            if stage_collector is not None:
+                unweighted = reciprocal_rank_fusion(
+                    vector_results=vector_results,
+                    bm25_results=bm25_results,
+                    query=query,
+                    rrf_k=rrf_k,
+                    enable_weighting=False,
+                    top_k=candidate_k,
+                )
+                stage_collector["hybrid_rrf"] = list(unweighted[:effective_top_k])
+            t_weight_start = time.perf_counter()
             candidates = reciprocal_rank_fusion(
                 vector_results=vector_results,
                 bm25_results=bm25_results,
                 query=query,
+                rrf_k=rrf_k,
+                enable_weighting=use_weighting,
                 top_k=candidate_k,
             )
+            latencies["weighting_sec"] = round(time.perf_counter() - t_weight_start, 4)
+            if stage_collector is not None:
+                stage_collector["post_weighting"] = list(candidates[:effective_top_k])
         else:
             candidates = vector_results
+            latencies["weighting_sec"] = 0.0
+            if stage_collector is not None:
+                stage_collector["hybrid_rrf"] = list(candidates[:effective_top_k])
+                stage_collector["post_weighting"] = list(candidates[:effective_top_k])
         latencies["fusion_sec"] = round(time.perf_counter() - t_fusion_start, 4)
 
         # 4. Cross-Encoder Reranking
@@ -476,6 +515,8 @@ class RagService:
             latencies["num_reranker_candidates"] = 0
             final_results = candidates[:effective_top_k]
         latencies["reranking_sec"] = round(time.perf_counter() - t_rerank_start, 4)
+        if stage_collector is not None:
+            stage_collector["post_reranking"] = list(final_results)
 
         # 5. Evidence Coverage & Multi-File Diversity Enforcement
         # For architecture and cross-module queries, ensure evidence covers multiple distinct files.

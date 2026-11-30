@@ -1,0 +1,314 @@
+{
+  "dataset_id": "self-repo-golden-v1",
+  "version": "1.0.0",
+  "repo_name": "AI-Codebase-Assistant",
+  "description": "30-question golden RAGBench dataset across 6 categories, validated against the AI Codebase Assistant repository.",
+  "records": [
+    {
+      "question_id": "Q01",
+      "question": "Where is RepoScanner defined and what is its main method?",
+      "category": "file_symbol_lookup",
+      "expected_files": ["backend/app/services/scanner.py"],
+      "expected_symbols": ["RepoScanner", "scan"],
+      "expected_evidence": ["RepoScanner", "scan", "_should_ignore_dir", "_should_ignore_file"],
+      "difficulty": "easy"
+    },
+    {
+      "question_id": "Q02",
+      "question": "Which file defines reciprocal_rank_fusion and what parameters does it accept?",
+      "category": "file_symbol_lookup",
+      "expected_files": ["backend/app/services/hybrid.py"],
+      "expected_symbols": ["reciprocal_rank_fusion"],
+      "expected_evidence": ["reciprocal_rank_fusion", "vector_results", "bm25_results", "rrf_k"],
+      "difficulty": "easy"
+    },
+    {
+      "question_id": "Q03",
+      "question": "Where is CodeReranker implemented and what cross-encoder model does it default to?",
+      "category": "file_symbol_lookup",
+      "expected_files": ["backend/app/services/reranker.py", "backend/app/core/config.py"],
+      "expected_symbols": ["CodeReranker", "rerank", "RERANKER_MODEL_NAME"],
+      "expected_evidence": ["CodeReranker", "cross-encoder/ms-marco-MiniLM-L-6-v2", "rerank"],
+      "difficulty": "easy"
+    },
+    {
+      "question_id": "Q04",
+      "question": "Where are the FastAPI application factory create_app and API endpoints defined?",
+      "category": "file_symbol_lookup",
+      "expected_files": ["backend/app/main.py", "backend/app/api/routes.py"],
+      "expected_symbols": ["create_app", "router", "query_repository", "index_repository"],
+      "expected_evidence": ["create_app", "APIRouter", "/query", "/index"],
+      "difficulty": "easy"
+    },
+    {
+      "question_id": "Q05",
+      "question": "Where is BM25Index defined and what tokenization function does it use?",
+      "category": "file_symbol_lookup",
+      "expected_files": ["backend/app/services/bm25.py"],
+      "expected_symbols": ["BM25Index", "tokenize_code"],
+      "expected_evidence": ["BM25Index", "tokenize_code", "add_chunks", "search"],
+      "difficulty": "easy"
+    },
+    {
+      "question_id": "Q06",
+      "question": "How does CodeChunker preserve class and function boundaries when chunking Python code?",
+      "category": "implementation",
+      "expected_files": ["backend/app/services/chunker.py"],
+      "expected_symbols": ["CodeChunker", "chunk_text", "_chunk_python_ast"],
+      "expected_evidence": ["_chunk_python_ast", "ast", "_chunk_sliding_window"],
+      "difficulty": "medium"
+    },
+    {
+      "question_id": "Q07",
+      "question": "How does FaissVectorStore perform similarity search and handle file_filter?",
+      "category": "implementation",
+      "expected_files": ["backend/app/services/vector_store.py"],
+      "expected_symbols": ["FaissVectorStore", "search", "IndexFlatIP"],
+      "expected_evidence": ["IndexFlatIP", "file_filter", "score_threshold"],
+      "difficulty": "medium"
+    },
+    {
+      "question_id": "Q08",
+      "question": "How does compute_file_weight classify files and adjust weights based on query intent?",
+      "category": "implementation",
+      "expected_files": ["backend/app/services/weighting.py"],
+      "expected_symbols": ["classify_file_type", "detect_query_intent", "compute_file_weight"],
+      "expected_evidence": ["classify_file_type", "detect_query_intent", "compute_file_weight"],
+      "difficulty": "medium"
+    },
+    {
+      "question_id": "Q09",
+      "question": "How does CodeReranker calibrate scores and fall back if CrossEncoder fails to load?",
+      "category": "implementation",
+      "expected_files": ["backend/app/services/reranker.py"],
+      "expected_symbols": ["CodeReranker", "_get_model", "rerank", "_sigmoid"],
+      "expected_evidence": ["_sigmoid", "_failed_to_load", "candidates[:top_k]"],
+      "difficulty": "medium"
+    },
+    {
+      "question_id": "Q10",
+      "question": "How does GeminiService handle transient API errors and context character budgets?",
+      "category": "implementation",
+      "expected_files": ["backend/app/services/llm.py"],
+      "expected_symbols": ["GeminiService", "build_prompt", "_call_with_retry", "_is_transient_error"],
+      "expected_evidence": ["MAX_CONTEXT_CHARS", "_is_transient_error", "_call_with_retry"],
+      "difficulty": "medium"
+    },
+    {
+      "question_id": "Q11",
+      "question": "Explain the high-level architecture of the backend RAG system and verify against source code.",
+      "category": "architecture",
+      "expected_files": [
+        "backend/app/main.py",
+        "backend/app/api/routes.py",
+        "backend/app/services/retriever.py",
+        "backend/app/services/llm.py"
+      ],
+      "expected_symbols": ["create_app", "RagService", "GeminiService"],
+      "expected_evidence": ["RagService", "GeminiService", "FaissVectorStore", "BM25Index"],
+      "difficulty": "hard"
+    },
+    {
+      "question_id": "Q12",
+      "question": "What are the main components involved in repository scanning, chunking, and embedding?",
+      "category": "architecture",
+      "expected_files": [
+        "backend/app/services/scanner.py",
+        "backend/app/services/chunker.py",
+        "backend/app/services/embedder.py",
+        "backend/app/services/retriever.py"
+      ],
+      "expected_symbols": ["RepoScanner", "CodeChunker", "CodeEmbedder", "RagService"],
+      "expected_evidence": ["RepoScanner", "CodeChunker", "CodeEmbedder", "index_repository"],
+      "difficulty": "medium"
+    },
+    {
+      "question_id": "Q13",
+      "question": "How is configuration managed across the application and what RAG settings are configurable?",
+      "category": "architecture",
+      "expected_files": ["backend/app/core/config.py"],
+      "expected_symbols": ["Settings", "get_settings"],
+      "expected_evidence": ["Settings", "EMBEDDING_MODEL_NAME", "RRF_K", "RERANKER_MAX_CANDIDATES"],
+      "difficulty": "easy"
+    },
+    {
+      "question_id": "Q14",
+      "question": "How does the Streamlit frontend structure its navigation and connect to the RAG services?",
+      "category": "architecture",
+      "expected_files": ["streamlit_app.py", "backend/app/services/retriever.py", "backend/app/services/llm.py"],
+      "expected_symbols": ["RagService", "GeminiService", "safe_extract_zip"],
+      "expected_evidence": ["RagService", "GeminiService", "st.radio", "safe_extract_zip"],
+      "difficulty": "medium"
+    },
+    {
+      "question_id": "Q15",
+      "question": "How does adaptive retrieval depth work for simple versus architecture and flow queries?",
+      "category": "architecture",
+      "expected_files": ["backend/app/services/weighting.py", "backend/app/core/config.py", "backend/app/services/retriever.py"],
+      "expected_symbols": ["determine_adaptive_top_k", "ENABLE_ADAPTIVE_RETRIEVAL"],
+      "expected_evidence": ["determine_adaptive_top_k", "ARCHITECTURE_TOP_K", "CROSS_MODULE_TOP_K", "MAX_ADAPTIVE_TOP_K"],
+      "difficulty": "medium"
+    },
+    {
+      "question_id": "Q16",
+      "question": "Trace the end-to-end execution flow when a user calls POST /api/index.",
+      "category": "execution_flow",
+      "expected_files": [
+        "backend/app/api/routes.py",
+        "backend/app/services/retriever.py",
+        "backend/app/services/scanner.py",
+        "backend/app/services/chunker.py",
+        "backend/app/services/vector_store.py"
+      ],
+      "expected_symbols": ["index_repository", "RepoScanner", "CodeChunker", "FaissVectorStore", "BM25Index"],
+      "expected_evidence": ["index_repository", "scan", "chunk_file", "embed_chunks", "add_chunks"],
+      "difficulty": "hard"
+    },
+    {
+      "question_id": "Q17",
+      "question": "Trace the execution flow of a query from POST /api/query through hybrid retrieval and reranking to Gemini answer generation.",
+      "category": "execution_flow",
+      "expected_files": [
+        "backend/app/api/routes.py",
+        "backend/app/services/retriever.py",
+        "backend/app/services/hybrid.py",
+        "backend/app/services/reranker.py",
+        "backend/app/services/llm.py"
+      ],
+      "expected_symbols": ["query_repository", "search", "reciprocal_rank_fusion", "rerank", "generate_answer"],
+      "expected_evidence": ["query_repository", "embed_query", "reciprocal_rank_fusion", "rerank", "generate_answer"],
+      "difficulty": "hard"
+    },
+    {
+      "question_id": "Q18",
+      "question": "Trace how RagService.search caches and uses entry-point and dependency information during retrieval.",
+      "category": "execution_flow",
+      "expected_files": ["backend/app/services/retriever.py"],
+      "expected_symbols": ["_extract_file_dependencies", "_get_dependency_graph", "_build_entry_point_cache", "search"],
+      "expected_evidence": ["_dependency_cache", "_entry_point_cache", "_get_dependency_graph"],
+      "difficulty": "hard"
+    },
+    {
+      "question_id": "Q19",
+      "question": "Trace how Streamlit safely extracts an uploaded ZIP archive and indexes it into session state.",
+      "category": "execution_flow",
+      "expected_files": ["streamlit_app.py", "backend/app/services/retriever.py"],
+      "expected_symbols": ["safe_extract_zip", "index_repository"],
+      "expected_evidence": ["safe_extract_zip", "MAX_ARCHIVE_BYTES", "index_repository"],
+      "difficulty": "medium"
+    },
+    {
+      "question_id": "Q20",
+      "question": "Trace how GeminiService.generate_answer_stream streams tokens and retries transient failures.",
+      "category": "execution_flow",
+      "expected_files": ["backend/app/services/llm.py"],
+      "expected_symbols": ["generate_answer_stream", "build_prompt", "_is_transient_error"],
+      "expected_evidence": ["generate_content_stream", "emitted_text", "_is_transient_error"],
+      "difficulty": "medium"
+    },
+    {
+      "question_id": "Q21",
+      "question": "How do RagService, reciprocal_rank_fusion, and compute_file_weight interact to rank chunks?",
+      "category": "cross_file",
+      "expected_files": [
+        "backend/app/services/retriever.py",
+        "backend/app/services/hybrid.py",
+        "backend/app/services/weighting.py"
+      ],
+      "expected_symbols": ["search", "reciprocal_rank_fusion", "compute_file_weight"],
+      "expected_evidence": ["reciprocal_rank_fusion", "compute_file_weight", "diversity_factor"],
+      "difficulty": "hard"
+    },
+    {
+      "question_id": "Q22",
+      "question": "How are Pydantic schemas in schemas.py shared between API routes and RagService?",
+      "category": "cross_file",
+      "expected_files": [
+        "backend/app/models/schemas.py",
+        "backend/app/api/routes.py",
+        "backend/app/services/retriever.py"
+      ],
+      "expected_symbols": ["QueryRequest", "QueryResponse", "IndexRequest", "IndexResponse", "CodeChunk"],
+      "expected_evidence": ["QueryRequest", "QueryResponse", "IndexResponse", "CodeChunk"],
+      "difficulty": "medium"
+    },
+    {
+      "question_id": "Q23",
+      "question": "How do CodeEmbedder and FaissVectorStore coordinate embedding dimensions and persistence?",
+      "category": "cross_file",
+      "expected_files": [
+        "backend/app/services/embedder.py",
+        "backend/app/services/vector_store.py",
+        "backend/app/services/retriever.py"
+      ],
+      "expected_symbols": ["CodeEmbedder", "FaissVectorStore", "add_chunks", "save"],
+      "expected_evidence": ["dimension", "IndexFlatIP", "save", "load"],
+      "difficulty": "medium"
+    },
+    {
+      "question_id": "Q24",
+      "question": "How do retrieval query-intent flags in retriever.py align with prompt section instructions in llm.py?",
+      "category": "cross_file",
+      "expected_files": ["backend/app/services/retriever.py", "backend/app/services/llm.py"],
+      "expected_symbols": ["search", "build_prompt"],
+      "expected_evidence": ["is_arch_query", "is_flow_query", "build_prompt"],
+      "difficulty": "hard"
+    },
+    {
+      "question_id": "Q25",
+      "question": "How are latency timings collected across RagService.search and /api/query?",
+      "category": "cross_file",
+      "expected_files": ["backend/app/services/retriever.py", "backend/app/api/routes.py"],
+      "expected_symbols": ["search", "query_repository"],
+      "expected_evidence": ["vector_retrieval_sec", "reranking_sec", "llm_generation_sec", "total_query_sec"],
+      "difficulty": "medium"
+    },
+    {
+      "question_id": "Q26",
+      "question": "Compare the README Architecture Overview against actual source code: does the README document BM25, RRF, and cross-encoder reranking?",
+      "category": "doc_vs_code",
+      "expected_files": ["README.md", "backend/app/services/retriever.py", "backend/app/services/hybrid.py"],
+      "expected_symbols": ["RagService", "BM25Index", "reciprocal_rank_fusion", "CodeReranker"],
+      "expected_evidence": ["BM25", "reciprocal_rank_fusion", "CodeReranker"],
+      "difficulty": "hard"
+    },
+    {
+      "question_id": "Q27",
+      "question": "Compare the frontend URL and startup instructions in README.md against the actual Streamlit frontend implementation.",
+      "category": "doc_vs_code",
+      "expected_files": ["README.md", "streamlit_app.py"],
+      "expected_symbols": ["st"],
+      "expected_evidence": ["5173", "streamlit_app.py", "streamlit"],
+      "difficulty": "medium"
+    },
+    {
+      "question_id": "Q28",
+      "question": "Does the codebase implement user authentication or JWT login middleware? Verify against source code.",
+      "category": "doc_vs_code",
+      "expected_files": ["backend/app/main.py", "backend/app/api/routes.py"],
+      "expected_symbols": ["create_app", "router"],
+      "expected_evidence": ["insufficient", "not", "absent"],
+      "difficulty": "medium",
+      "expect_absent": true
+    },
+    {
+      "question_id": "Q29",
+      "question": "Does the codebase implement PostgreSQL or SQLAlchemy database persistence for indexed chunks? Verify against source code.",
+      "category": "doc_vs_code",
+      "expected_files": ["backend/app/services/vector_store.py", "backend/app/services/bm25.py"],
+      "expected_symbols": ["FaissVectorStore", "BM25Index"],
+      "expected_evidence": ["FAISS", "not", "absent"],
+      "difficulty": "medium",
+      "expect_absent": true
+    },
+    {
+      "question_id": "Q30",
+      "question": "Does README.md mention adaptive retrieval depth or query-dependent file weighting implemented in weighting.py?",
+      "category": "doc_vs_code",
+      "expected_files": ["README.md", "backend/app/services/weighting.py"],
+      "expected_symbols": ["determine_adaptive_top_k", "compute_file_weight"],
+      "expected_evidence": ["determine_adaptive_top_k", "compute_file_weight"],
+      "difficulty": "hard"
+    }
+  ]
+}
