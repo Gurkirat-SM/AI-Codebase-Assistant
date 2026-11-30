@@ -224,20 +224,24 @@ def reset_session():
     st.session_state.indexed = False
     st.session_state.index_summary = None
     st.session_state.repo_name = None
+    st.session_state.repo_root = None
     st.session_state.messages = []
     st.session_state.pending_prompt = None
+    st.session_state.feedback_state = {}
+    st.session_state.ragbench_last_report = None
 
 
 # ---------------------------------------------------------------------------
 # Session State Initialization
 # ---------------------------------------------------------------------------
-defaults = {
+SESSION_STATE_DEFAULTS: Dict[str, Any] = {
     "workspace": None,
     "rag_service": None,
     "gemini_service": None,
     "indexed": False,
     "index_summary": None,
     "repo_name": None,
+    "repo_root": None,
     "messages": [],
     "custom_api_key": "",
     "pending_prompt": None,
@@ -250,9 +254,15 @@ defaults = {
     "ragbench_last_report": None,
 }
 
-for key, val in defaults.items():
-    if key not in st.session_state:
-        st.session_state[key] = val
+
+def init_session_state(session_state: Any) -> None:
+    """Safely initialize all required session-state keys with defaults."""
+    for key, val in SESSION_STATE_DEFAULTS.items():
+        if key not in session_state:
+            session_state[key] = val.copy() if isinstance(val, (list, dict)) else val
+
+
+init_session_state(st.session_state)
 
 
 # ---------------------------------------------------------------------------
@@ -389,6 +399,7 @@ if index_btn and uploaded_zip is not None:
             st.session_state.indexed = (summary.status == "success")
             st.session_state.index_summary = summary
             st.session_state.repo_name = uploaded_zip.name.replace(".zip", "")
+            st.session_state.repo_root = str(repository_path)
             st.session_state.messages = []
 
         if st.session_state.indexed:
@@ -850,7 +861,7 @@ elif nav_selection == "📈 RAGBench":
 
             target_repo = st.text_input(
                 "Target Repository Path",
-                value=str(st.session_state.repo_root or "."),
+                value=str(st.session_state.get("repo_root") or "."),
                 help="Local path to the repository matching the benchmark dataset.",
             )
 
@@ -901,7 +912,7 @@ elif nav_selection == "📈 RAGBench":
 
     # Load active report (latest session run or selected saved run)
     saved_runs = runner.list_runs()
-    active_report = st.session_state.ragbench_last_report
+    active_report = st.session_state.get("ragbench_last_report")
     if saved_runs:
         selected_run_id = st.selectbox(
             "View Saved Benchmark Run",
