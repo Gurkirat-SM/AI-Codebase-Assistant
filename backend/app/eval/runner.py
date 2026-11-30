@@ -147,6 +147,7 @@ class RagBenchRunner:
         enable_weighting: Optional[bool] = None,
         rrf_k: Optional[int] = None,
         reranker_max_candidates: Optional[int] = None,
+        reranker_batch_size: Optional[int] = None,
         offline_mode: bool = True,
         use_llm_judge: bool = False,
         timeout_sec: Optional[float] = None,
@@ -202,7 +203,7 @@ class RagBenchRunner:
                 stage_collector: Dict[str, List[QueryResult]] = {}
                 t_q_start = time.perf_counter()
                 try:
-                    resp = rag.search(
+                    search_kwargs: Dict[str, Any] = dict(
                         query=record.question,
                         top_k=top_k,
                         enable_hybrid=use_hybrid,
@@ -212,6 +213,9 @@ class RagBenchRunner:
                         reranker_max_candidates=eff_rerank_cap,
                         stage_collector=stage_collector,
                     )
+                    if reranker_batch_size is not None:
+                        search_kwargs["reranker_batch_size"] = reranker_batch_size
+                    resp = rag.search(**search_kwargs)
                     q_latencies = dict(resp.latencies or {})
 
                     # Evaluate each captured stage

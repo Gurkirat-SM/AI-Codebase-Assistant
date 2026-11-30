@@ -1,9 +1,14 @@
 """Regression comparison utilities for RAGBench runs."""
 from __future__ import annotations
 
-from typing import Dict, List
+from typing import Dict, List, Optional
 
-from backend.app.eval.schemas import BenchmarkRunReport, RegressionComparisonReport
+from backend.app.eval.schemas import (
+    BenchmarkRunReport,
+    MultiExperimentComparisonReport,
+    MultiExperimentEntry,
+    RegressionComparisonReport,
+)
 
 
 def compare_runs(
@@ -90,4 +95,137 @@ def format_comparison_markdown(comp: RegressionComparisonReport) -> str:
         for k, v in comp.latency_deltas.items():
             sign = "+" if v > 0 else ""
             lines.append(f"| {k} | {sign}{v:.4f} |")
+    return "\n".join(lines)
+
+
+def _extract_entry(
+    report: BenchmarkRunReport,
+    label: str,
+    baseline: Optional[BenchmarkRunReport] = None,
+) -> MultiExperimentEntry:
+    agg = report.aggregate_retrieval
+    lat = report.latency_stats
+    rerank_mean = lat["reranking_sec"].mean_sec if "reranking_sec" in lat else 0.0
+    total_mean = lat["total_retrieval_sec"].mean_sec if "total_retrieval_sec" in lat else (
+        lat["total_query_sec"].mean_sec if "total_query_sec" in lat else 0.0
+    )
+
+    pass_rate = agg.get("pass_rate", 0.0)
+    recall = agg.get("mean_recall_at_k", 0.0)
+    precision = agg.get("mean_precision_at_k", 0.0)
+    mrr = agg.get("mean_mrr", 0.0)
+    file_hit = agg.get("mean_file_hit_rate", 0.0)
+    symbol_hit = agg.get("mean_symbol_hit_rate", 0.0)
+
+    if baseline is None:
+        return MultiExperimentEntry(
+            label=label,
+            run_id=report.run_id,
+            pass_rate=pass_rate,
+            mean_recall_at_k=recall,
+            mean_precision_at_k=precision,
+            mean_mrr=mrr,
+            mean_file_hit_rate=file_hit,
+            mean_symbol_hit_rate=symbol_hit,
+            mean_reranking_sec=rerank_mean,
+            mean_total_retrieval_sec=total_mean,
+            tradeoff_verdict="baseline",
+        )
+
+    b_agg = baseline.aggregate_retrieval
+    b_lat = baseline.latency_stats
+    b_total = b_lat["total_retrieval_sec"].mean_sec if "total_retrieval_sec" in b_lat else (
+        b_lat["total_query_sec"].mean_sec if "total_query_sec" in b_lat else 0.0
+    )
+
+    comp = compare_runs(baseline, report)
+    # Composite quality delta across pass_rate, recall, and MRR
+    q_delta = round(
+        (pass_rate - b_agg.get("pass_rate", 0.0))
+        + (recall - b_agg.get("mean_recall_at_k", 0.0))
+        + (mrr - b_agg.get("mean_mrr", 0.0)),
+        4,
+    )
+    l_delta = round(total_mean - b_total, 4)
+
+    if q_delta < -0.005 or len(comp.regressed_questions) > len(comp.improved_questions):
+        verdict = (
+            "quality_regressed_despite_faster"
+            if l_delta < -0.01
+            else "quality_degraded"
+        )
+    elif q_delta > 0.005:
+        verdict = "better_quality_and_faster" if l_delta < -0.01 else "better_quality"
+    else:
+        verdict = "quality_preserved_faster" if l_delta < -0.01 else "equivalent"
+
+    return MultiExperimentEntry(
+        label=label,
+        run_id=report.run_id,
+        pass_rate=pass_rate,
+        mean_recall_at_k=recall,
+        mean_precision_at_k=precision,
+        mean_mrr=mrr,
+        mean_file_hit_rate=file_hit,
+        mean_symbol_hit_rate=symbol_hit,
+        mean_reranking_sec=rerank_mean,
+        mean_total_retrieval_sec=total_mean,
+        quality_delta_vs_baseline=q_delta,
+        latency_delta_vs_baseline=l_delta,
+        improved_questions=comp.improved_questions,
+        regressed_questions=comp.regressed_questions,
+        tradeoff_verdict=verdict,
+    )
+
+
+def compare_multiple_runs(
+    baseline: BenchmarkRunReport,
+    candidates: List[BenchmarkRunReport],
+    labels: Optional[Dict[str, str]] = None,
+) -> MultiExperimentComparisonReport:
+    """Compare multiple candidate configurations against a baseline without favoring speed over quality."""
+    label_map = labels or {}
+    base_label = label_map.get(baseline.run_id, baseline.run_id)
+    entries = [_extract_entry(baseline, base_label)]
+
+    for cand in candidates:
+        cand_label = label_map.get(cand.run_id, cand.run_id)
+        entries.append(_extract_entry(cand, cand_label, baseline=baseline))
+
+    # Only recommend configs with non-negative quality and zero net question regressions
+    eligible = [
+        e for e in entries
+        if e.quality_delta_vs_baseline >= -0.005 and len(e.regressed_questions) == 0
+    ]
+    # Rank by highest quality delta first, then lowest latency
+    eligible.sort(key=lambda e: (-e.quality_delta_vs_baseline, e.mean_total_retrieval_sec))
+    recommended = eligible[0].label if eligible else base_label
+
+    note = (
+        f"Recommended configuration: '{recommended}'. "
+        "Configurations that reduce latency at the cost of retrieval quality or question regressions are flagged and not recommended."
+    )
+    return MultiExperimentComparisonReport(
+        baseline_run_id=baseline.run_id,
+        entries=entries,
+        recommended_config=recommended,
+        summary_note=note,
+    )
+
+
+def format_multi_experiment_markdown(report: MultiExperimentComparisonReport) -> str:
+    """Format a MultiExperimentComparisonReport as a Markdown table."""
+    lines = [
+        f"### RAGBench Multi-Config Comparison (Baseline: `{report.baseline_run_id}`)",
+        "",
+        "| Config | Pass Rate | Recall@K | Precision@K | MRR | File Hit | Symbol Hit | Rerank (s) | Total (s) | Verdict |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for e in report.entries:
+        lines.append(
+            f"| {e.label} | {e.pass_rate:.2%} | {e.mean_recall_at_k:.4f} | {e.mean_precision_at_k:.4f} | "
+            f"{e.mean_mrr:.4f} | {e.mean_file_hit_rate:.4f} | {e.mean_symbol_hit_rate:.4f} | "
+            f"{e.mean_reranking_sec:.3f} | {e.mean_total_retrieval_sec:.3f} | {e.tradeoff_verdict} |"
+        )
+    lines.extend(["", f"**Summary:** {report.summary_note}"])
     return "\n".join(lines)

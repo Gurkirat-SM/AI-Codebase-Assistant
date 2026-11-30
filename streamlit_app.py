@@ -808,7 +808,14 @@ elif nav_selection == "⚙️ Settings":
 elif nav_selection == "📈 RAGBench":
     import json as _json
     from backend.app.eval.dataset_loader import load_dataset
-    from backend.app.eval.regression import compare_runs, format_comparison_markdown
+    from backend.app.eval.experiments import run_reranker_experiments
+    from backend.app.eval.failure_analysis import analyze_failures
+    from backend.app.eval.regression import (
+        compare_multiple_runs,
+        compare_runs,
+        format_comparison_markdown,
+        format_multi_experiment_markdown,
+    )
     from backend.app.eval.runner import DEFAULT_RUNS_DIR, RagBenchRunner, export_report_csv
     from backend.app.eval.schemas import BenchmarkDataset
 
@@ -1078,3 +1085,67 @@ elif nav_selection == "📈 RAGBench":
                 st.markdown(format_comparison_markdown(comp))
             except Exception as exc:
                 st.error(f"Comparison failed: {exc}")
+
+    # Automated Failure Analysis Panel
+    if active_report is not None and active_report.failed_questions > 0:
+        st.divider()
+        st.markdown("##### 🩺 Automated Failure Analysis")
+        ds_for_analysis = load_dataset(default_ds_path) if default_ds_path.exists() else None
+        fa = analyze_failures(active_report, dataset=ds_for_analysis)
+        fa_col1, fa_col2 = st.columns(2)
+        with fa_col1:
+            st.markdown("**Failures by Lost Stage**")
+            st.json(fa.stage_loss_counts)
+        with fa_col2:
+            st.markdown("**Failures by Probable Cause**")
+            st.json(fa.cause_counts)
+
+        fa_rows = [
+            {
+                "ID": item.question_id,
+                "Category": item.category,
+                "Lost At Stage": item.lost_at_stage,
+                "Probable Cause": item.probable_cause,
+                "Missing Files": ", ".join(item.missing_files),
+                "Missing Symbols": ", ".join(item.missing_symbols),
+                "Recall@K": item.recall_at_k,
+                "MRR": item.mrr,
+                "Symbol Hit": item.symbol_hit_rate,
+            }
+            for item in fa.items
+        ]
+        st.dataframe(fa_rows, use_container_width=True)
+
+    # Reranker Experiments & Multi-Config Comparison
+    st.divider()
+    st.markdown("##### 🧪 Reranker Experiments & Trade-off Matrix")
+    exp_btn_col1, exp_btn_col2 = st.columns(2)
+    with exp_btn_col1:
+        run_exp_btn = st.button("🔬 Run Reranker Experiment Suite (Offline)", use_container_width=True)
+    with exp_btn_col2:
+        multi_ids = st.multiselect(
+            "Or compare saved runs against baseline",
+            options=saved_runs,
+            default=saved_runs[:min(3, len(saved_runs))],
+        )
+
+    if run_exp_btn:
+        try:
+            ds_exp = load_dataset(default_ds_path)
+            with st.spinner("Running 5-configuration reranker experiment matrix..."):
+                _, exp_comp = run_reranker_experiments(
+                    dataset=ds_exp,
+                    repo_path=target_repo,
+                    runs_dir=DEFAULT_RUNS_DIR,
+                    offline_mode=True,
+                )
+            st.markdown(format_multi_experiment_markdown(exp_comp))
+        except Exception as exc:
+            st.error(f"Experiment suite failed: {exc}")
+    elif len(multi_ids) >= 2 and st.button("📊 Compare Selected Configurations"):
+        try:
+            loaded = [runner.load_report(rid) for rid in multi_ids]
+            multi_comp = compare_multiple_runs(baseline=loaded[-1], candidates=loaded[:-1])
+            st.markdown(format_multi_experiment_markdown(multi_comp))
+        except Exception as exc:
+            st.error(f"Multi-config comparison failed: {exc}")

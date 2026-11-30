@@ -6,7 +6,14 @@ import sys
 from pathlib import Path
 
 from backend.app.eval.dataset_loader import load_dataset, validate_dataset_against_repo
-from backend.app.eval.regression import compare_runs, format_comparison_markdown
+from backend.app.eval.experiments import run_reranker_experiments
+from backend.app.eval.failure_analysis import analyze_failures, format_failure_analysis_markdown
+from backend.app.eval.regression import (
+    compare_multiple_runs,
+    compare_runs,
+    format_comparison_markdown,
+    format_multi_experiment_markdown,
+)
 from backend.app.eval.runner import DEFAULT_RUNS_DIR, RagBenchRunner, export_report_csv
 
 DEFAULT_DATASET = Path("backend/app/eval/datasets/self_repo_benchmark.json")
@@ -41,6 +48,17 @@ def main(argv: list[str] | None = None) -> int:
 
     p_list = sub.add_parser("list", help="List saved benchmark runs")
     p_list.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR), help="Directory for run reports")
+
+    p_ana = sub.add_parser("analyze", help="Run automated failure analysis on a saved benchmark run")
+    p_ana.add_argument("--run-id", required=True, help="Run ID to analyze")
+    p_ana.add_argument("--dataset", default=str(DEFAULT_DATASET), help="Path to benchmark JSON")
+    p_ana.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR), help="Directory for run reports")
+
+    p_exp = sub.add_parser("experiments", help="Run reproducible reranker experiments and compare trade-offs")
+    p_exp.add_argument("--repo", default=".", help="Path to target repository")
+    p_exp.add_argument("--dataset", default=str(DEFAULT_DATASET), help="Path to benchmark JSON")
+    p_exp.add_argument("--offline", action="store_true", help="Skip Gemini generation (retrieval only)")
+    p_exp.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR), help="Directory for run reports")
 
     args = parser.parse_args(argv)
 
@@ -97,6 +115,25 @@ def main(argv: list[str] | None = None) -> int:
         else:
             for r in runs:
                 print(r)
+        return 0
+
+    if args.command == "analyze":
+        runner = RagBenchRunner(runs_dir=args.runs_dir)
+        report = runner.load_report(args.run_id)
+        ds = load_dataset(args.dataset) if Path(args.dataset).exists() else None
+        analysis = analyze_failures(report, dataset=ds)
+        print(format_failure_analysis_markdown(analysis))
+        return 0
+
+    if args.command == "experiments":
+        ds = load_dataset(args.dataset)
+        _, comp = run_reranker_experiments(
+            dataset=ds,
+            repo_path=args.repo,
+            runs_dir=args.runs_dir,
+            offline_mode=args.offline or True,
+        )
+        print(format_multi_experiment_markdown(comp))
         return 0
 
     return 1

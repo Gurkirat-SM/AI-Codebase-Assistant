@@ -233,6 +233,7 @@ class RagService:
         enable_weighting: Optional[bool] = None,
         rrf_k: Optional[int] = None,
         reranker_max_candidates: Optional[int] = None,
+        reranker_batch_size: Optional[int] = None,
         stage_collector: Optional[Dict[str, List[QueryResult]]] = None,
     ) -> QueryResponse:
         """Perform code-aware hybrid search (dense vector + BM25 keyword)
@@ -506,11 +507,19 @@ class RagService:
                     filtered = [r for r in rerank_input if r.score >= threshold]
                     rerank_input = filtered[:reranker_max] if filtered else rerank_input[:reranker_max]
             latencies["num_reranker_candidates"] = len(rerank_input)
-            final_results = self.reranker.rerank(
-                query=query,
-                candidates=rerank_input,
-                top_k=effective_top_k,
-            )
+            if reranker_batch_size is not None:
+                final_results = self.reranker.rerank(
+                    query=query,
+                    candidates=rerank_input,
+                    top_k=effective_top_k,
+                    batch_size=reranker_batch_size,
+                )
+            else:
+                final_results = self.reranker.rerank(
+                    query=query,
+                    candidates=rerank_input,
+                    top_k=effective_top_k,
+                )
         else:
             latencies["num_reranker_candidates"] = 0
             final_results = candidates[:effective_top_k]

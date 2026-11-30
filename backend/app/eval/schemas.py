@@ -187,3 +187,76 @@ class RegressionComparisonReport(BaseModel):
     improved_questions: List[str] = Field(default_factory=list)
     regressed_questions: List[str] = Field(default_factory=list)
     unchanged_questions: List[str] = Field(default_factory=list)
+
+
+class FailureAnalysisItem(BaseModel):
+    """Detailed diagnostic breakdown for a single failed benchmark question."""
+
+    question_id: str
+    category: BenchmarkCategory
+    expected_files: List[str] = Field(default_factory=list)
+    expected_symbols: List[str] = Field(default_factory=list)
+    retrieved_files: List[str] = Field(default_factory=list)
+    retrieved_symbols: List[str] = Field(default_factory=list)
+    missing_files: List[str] = Field(default_factory=list)
+    missing_symbols: List[str] = Field(default_factory=list)
+    recall_at_k: float = 0.0
+    precision_at_k: float = 0.0
+    mrr: float = 0.0
+    symbol_hit_rate: float = 0.0
+    lost_at_stage: str = "unknown"
+    probable_cause: str = "unknown"
+    failure_reason: Optional[str] = None
+
+
+class FailureAnalysisReport(BaseModel):
+    """Aggregated failure diagnostics for a benchmark run."""
+
+    run_id: str
+    total_questions: int
+    total_failed: int
+    stage_loss_counts: Dict[str, int] = Field(default_factory=dict)
+    cause_counts: Dict[str, int] = Field(default_factory=dict)
+    items: List[FailureAnalysisItem] = Field(default_factory=list)
+
+
+class ExperimentConfig(BaseModel):
+    """Named configuration for a reproducible RAGBench experiment."""
+
+    name: str
+    enable_hybrid: bool = True
+    enable_reranker: bool = True
+    enable_weighting: bool = True
+    reranker_max_candidates: int = 25
+    reranker_batch_size: int = 16
+    top_k: int = 5
+
+
+class MultiExperimentEntry(BaseModel):
+    """Single configuration entry in a multi-config comparison."""
+
+    label: str
+    run_id: str
+    pass_rate: float = 0.0
+    mean_recall_at_k: float = 0.0
+    mean_precision_at_k: float = 0.0
+    mean_mrr: float = 0.0
+    mean_file_hit_rate: float = 0.0
+    mean_symbol_hit_rate: float = 0.0
+    mean_reranking_sec: float = 0.0
+    mean_total_retrieval_sec: float = 0.0
+    quality_delta_vs_baseline: float = 0.0
+    latency_delta_vs_baseline: float = 0.0
+    improved_questions: List[str] = Field(default_factory=list)
+    regressed_questions: List[str] = Field(default_factory=list)
+    tradeoff_verdict: str = "baseline"
+
+
+class MultiExperimentComparisonReport(BaseModel):
+    """Comparison across multiple RAG configurations against a baseline."""
+
+    baseline_run_id: str
+    entries: List[MultiExperimentEntry] = Field(default_factory=list)
+    recommended_config: Optional[str] = None
+    summary_note: str = ""
+

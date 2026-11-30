@@ -305,3 +305,204 @@ def test_dataset_validation_catches_invalid_file_and_symbol():
 def test_cli_validate_command():
     exit_code = cli_main(["validate", "--repo", ".", "--dataset", "backend/app/eval/datasets/self_repo_benchmark.json"])
     assert exit_code == 0
+
+
+# ---------------------------------------------------------------------------
+# 5. Phase 2: Failure Analysis, Reranker Optimization & Multi-Config Comparison
+# ---------------------------------------------------------------------------
+
+def test_failure_analysis_identifies_stage_and_missing_evidence():
+    from backend.app.eval.failure_analysis import analyze_failures, format_failure_analysis_markdown
+    from backend.app.eval.schemas import (
+        BenchmarkConfigSnapshot,
+        BenchmarkRunReport,
+        QuestionEvalResult,
+        StageRetrievalMetrics,
+    )
+
+    def _stage(name: str, fhit: float, shit: float = 0.0) -> StageRetrievalMetrics:
+        return StageRetrievalMetrics(
+            stage_name=name,
+            k=5,
+            recall_at_k=fhit,
+            precision_at_k=fhit,
+            mrr=fhit,
+            file_hit_rate=fhit,
+            symbol_hit_rate=shit,
+            source_code_rate=1.0,
+            relevant_file_diversity=int(fhit),
+            retrieved_files=["other.py"] if fhit == 0 else ["backend/app/core/config.py"],
+            retrieved_symbols=[],
+        )
+
+    qr = QuestionEvalResult(
+        question_id="Q13",
+        question="How is configuration managed?",
+        category="architecture",
+        difficulty="easy",
+        passed=False,
+        failure_reason="Expected file(s) ['backend/app/core/config.py'] not retrieved",
+        final_metrics=_stage("final", 0.0, 0.0),
+        stage_metrics={
+            "vector": _stage("vector", 1.0),
+            "bm25": _stage("bm25", 0.0),
+            "hybrid_rrf": _stage("hybrid_rrf", 1.0),
+            "post_weighting": _stage("post_weighting", 1.0),
+            "post_reranking": _stage("post_reranking", 0.0),
+        },
+    )
+    report = BenchmarkRunReport(
+        run_id="run_test_fa",
+        timestamp="2026-11-30T00:00:00Z",
+        dataset_id="ds",
+        dataset_version="1.0.0",
+        repo_path=".",
+        config=BenchmarkConfigSnapshot(
+            embedding_model="e", reranker_model="r", gemini_model="g",
+            enable_hybrid=True, enable_reranker=True, enable_weighting=True,
+            rrf_k=60, bm25_weight=0.5, vector_weight=0.5,
+            reranker_top_n_candidates=20, reranker_max_candidates=25,
+            top_k=5, offline_mode=True,
+        ),
+        total_questions=1,
+        passed_questions=0,
+        failed_questions=1,
+        results=[qr],
+    )
+    ds = BenchmarkDataset(
+        dataset_id="ds",
+        records=[
+            BenchmarkRecord(
+                question_id="Q13",
+                question="How is configuration managed?",
+                category="architecture",
+                expected_files=["backend/app/core/config.py"],
+                expected_symbols=["Settings", "get_settings"],
+            )
+        ],
+    )
+    fa = analyze_failures(report, dataset=ds)
+    assert fa.total_failed == 1
+    assert fa.items[0].lost_at_stage == "post_reranking"
+    assert fa.items[0].probable_cause == "reranking"
+    assert fa.items[0].missing_files == ["backend/app/core/config.py"]
+    assert fa.items[0].missing_symbols == ["Settings", "get_settings"]
+    assert "post_reranking" in format_failure_analysis_markdown(fa)
+
+    # Graceful handling when dataset is omitted (incomplete benchmark metadata)
+    fa_no_ds = analyze_failures(report, dataset=None)
+    assert fa_no_ds.total_failed == 1
+    assert fa_no_ds.items[0].lost_at_stage == "post_reranking"
+
+
+def test_reranker_batch_inference_dedup_and_caching():
+    from backend.app.services.reranker import CodeReranker
+
+    reranker = CodeReranker(enabled=True, batch_size=2, device="cpu", enable_cache=True)
+    mock_model = MagicMock()
+    mock_model.predict.return_value = [1.5, -0.5]
+    reranker._model = mock_model
+
+    c1 = _chunk("a.py", 1, 10, "def alpha(): pass")
+    c2 = _chunk("b.py", 1, 10, "def beta(): pass")
+    # Include duplicate c1 to verify deduplication before scoring
+    cands = [
+        QueryResult(chunk=c1, score=0.5),
+        QueryResult(chunk=c2, score=0.4),
+        QueryResult(chunk=c1, score=0.5),
+    ]
+
+    res1 = reranker.rerank("alpha", cands, top_k=2, batch_size=2)
+    assert len(res1) == 2
+    assert res1[0].chunk.file_path == "a.py"
+    mock_model.predict.assert_called_once()
+    assert mock_model.predict.call_args.kwargs.get("batch_size") == 2
+    assert len(mock_model.predict.call_args.args[0]) == 2  # deduped from 3 to 2
+    assert reranker.cache_stats["misses"] == 2
+
+    # Second call with same query/config/content must hit cache and skip model.predict
+    res2 = reranker.rerank("alpha", cands, top_k=2, batch_size=2)
+    assert len(res2) == 2
+    assert mock_model.predict.call_count == 1
+    assert reranker.cache_stats["hits"] == 2
+
+    # Changing batch_size invalidates cache key for reproducibility
+    reranker.rerank("alpha", cands, top_k=2, batch_size=4)
+    assert mock_model.predict.call_count == 2
+
+    # Changing chunk content invalidates cache key via content hash
+    c1_modified = _chunk("a.py", 1, 10, "def alpha_v2(): pass")
+    reranker.rerank("alpha", [QueryResult(chunk=c1_modified, score=0.5), QueryResult(chunk=c2, score=0.4)], top_k=2, batch_size=2)
+    assert mock_model.predict.call_count == 3
+
+    reranker.clear_cache()
+    assert reranker.cache_stats["size"] == 0
+
+
+def test_multi_config_comparison_never_prefers_speed_over_quality():
+    from backend.app.eval.regression import compare_multiple_runs, format_multi_experiment_markdown
+    from backend.app.eval.schemas import (
+        BenchmarkConfigSnapshot,
+        BenchmarkRunReport,
+        LatencySummary,
+        QuestionEvalResult,
+        StageRetrievalMetrics,
+    )
+
+    def _make_report(run_id: str, passed: bool, recall: float, mrr: float, total_sec: float) -> BenchmarkRunReport:
+        m = StageRetrievalMetrics(
+            stage_name="final", k=5, recall_at_k=recall, precision_at_k=recall,
+            mrr=mrr, file_hit_rate=1.0 if passed else 0.0, symbol_hit_rate=1.0 if passed else 0.0,
+            source_code_rate=1.0, relevant_file_diversity=1 if passed else 0,
+        )
+        return BenchmarkRunReport(
+            run_id=run_id,
+            timestamp="2026-11-30T00:00:00Z",
+            dataset_id="ds",
+            dataset_version="1.0.0",
+            repo_path=".",
+            config=BenchmarkConfigSnapshot(
+                embedding_model="e", reranker_model="r", gemini_model="g",
+                enable_hybrid=True, enable_reranker=True, enable_weighting=True,
+                rrf_k=60, bm25_weight=0.5, vector_weight=0.5,
+                reranker_top_n_candidates=20, reranker_max_candidates=25,
+                top_k=5, offline_mode=True,
+            ),
+            total_questions=1,
+            passed_questions=1 if passed else 0,
+            failed_questions=0 if passed else 1,
+            aggregate_retrieval={
+                "pass_rate": 1.0 if passed else 0.0,
+                "mean_recall_at_k": recall,
+                "mean_precision_at_k": recall,
+                "mean_mrr": mrr,
+                "mean_file_hit_rate": 1.0 if passed else 0.0,
+                "mean_symbol_hit_rate": 1.0 if passed else 0.0,
+            },
+            latency_stats={
+                "reranking_sec": LatencySummary(mean_sec=total_sec, median_sec=total_sec, p95_sec=total_sec, count=1),
+                "total_retrieval_sec": LatencySummary(mean_sec=total_sec, median_sec=total_sec, p95_sec=total_sec, count=1),
+            },
+            results=[
+                QuestionEvalResult(
+                    question_id="Q1", question="q", category="implementation", difficulty="easy",
+                    passed=passed, final_metrics=m,
+                )
+            ],
+        )
+
+    baseline = _make_report("base", passed=True, recall=1.0, mrr=1.0, total_sec=3.0)
+    fast_but_worse = _make_report("fast_bad", passed=False, recall=0.0, mrr=0.0, total_sec=0.1)
+    fast_same_quality = _make_report("fast_good", passed=True, recall=1.0, mrr=1.0, total_sec=1.5)
+
+    comp = compare_multiple_runs(
+        baseline=baseline,
+        candidates=[fast_but_worse, fast_same_quality],
+        labels={"base": "baseline", "fast_bad": "no_reranker", "fast_good": "cap15"},
+    )
+    verdicts = {e.label: e.tradeoff_verdict for e in comp.entries}
+    assert verdicts["no_reranker"] == "quality_regressed_despite_faster"
+    assert verdicts["cap15"] == "quality_preserved_faster"
+    assert comp.recommended_config == "cap15"
+    assert "cap15" in format_multi_experiment_markdown(comp)
+

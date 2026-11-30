@@ -63,6 +63,9 @@ class Settings(BaseSettings):
     RERANKER_TOP_N_CANDIDATES: int = 20
     # Hard cap on candidates sent to cross-encoder (limits O(n) inference cost)
     RERANKER_MAX_CANDIDATES: int = 25
+    RERANKER_BATCH_SIZE: int = 16
+    RERANKER_DEVICE: Optional[str] = None
+    RERANKER_ENABLE_CACHE: bool = False
 
     # Generation & Context Budget
     MAX_CONTEXT_CHARS: int = 24_000
