@@ -65,10 +65,19 @@ def run_reranker_experiments(
     runs_dir: str | Path = DEFAULT_RUNS_DIR,
     offline_mode: bool = True,
     save_reports: bool = True,
+    allow_incompatible: bool = False,
 ) -> Tuple[List[BenchmarkRunReport], MultiExperimentComparisonReport]:
     """Execute a reproducible matrix of reranker experiments on a single shared index."""
     configs = experiments or default_reranker_experiments()
     target_repo = Path(repo_path).resolve()
+
+    from backend.app.eval.dataset_loader import IncompatibleDatasetError, check_dataset_compatibility
+    compat = check_dataset_compatibility(dataset, target_repo)
+    if not compat.is_compatible and not allow_incompatible:
+        raise IncompatibleDatasetError(
+            compat.repo_mismatch_warning
+            or f"Dataset '{dataset.dataset_id}' is incompatible with '{target_repo.name}'."
+        )
 
     temp_dir_ctx = None
     rag = rag_service
@@ -100,6 +109,7 @@ def run_reranker_experiments(
                 reranker_batch_size=cfg.reranker_batch_size,
                 offline_mode=offline_mode,
                 save_report=save_reports,
+                allow_incompatible=allow_incompatible,
             )
             reports.append(report)
             labels[report.run_id] = cfg.name

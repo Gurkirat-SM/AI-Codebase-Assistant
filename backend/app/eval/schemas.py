@@ -154,6 +154,25 @@ class BenchmarkConfigSnapshot(BaseModel):
     use_llm_judge: bool = False
 
 
+class DatasetCompatibilityReport(BaseModel):
+    """Compatibility check of a benchmark dataset against a target repository."""
+
+    dataset_id: str
+    dataset_repo_name: str
+    target_repo_path: str
+    target_repo_name: str
+    total_expected_files: int = 0
+    compatible_files: List[str] = Field(default_factory=list)
+    missing_files: List[str] = Field(default_factory=list)
+    total_expected_symbols: int = 0
+    compatible_symbols: List[str] = Field(default_factory=list)
+    missing_symbols: List[str] = Field(default_factory=list)
+    compatibility_percentage: float = 100.0
+    is_compatible: bool = True
+    repo_mismatch_warning: Optional[str] = None
+    errors: List[str] = Field(default_factory=list)
+
+
 class BenchmarkRunReport(BaseModel):
     """Full reproducible report for a RAGBench evaluation run."""
 
@@ -162,6 +181,8 @@ class BenchmarkRunReport(BaseModel):
     dataset_id: str
     dataset_version: str
     repo_path: str
+    repo_name: str = ""
+    dataset_compatibility: Optional[DatasetCompatibilityReport] = None
     config: BenchmarkConfigSnapshot
     total_questions: int
     passed_questions: int
@@ -187,6 +208,7 @@ class RegressionComparisonReport(BaseModel):
     improved_questions: List[str] = Field(default_factory=list)
     regressed_questions: List[str] = Field(default_factory=list)
     unchanged_questions: List[str] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
 
 
 class FailureAnalysisItem(BaseModel):
@@ -259,4 +281,5 @@ class MultiExperimentComparisonReport(BaseModel):
     entries: List[MultiExperimentEntry] = Field(default_factory=list)
     recommended_config: Optional[str] = None
     summary_note: str = ""
+    warnings: List[str] = Field(default_factory=list)
 

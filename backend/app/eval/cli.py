@@ -40,6 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--llm-judge", action="store_true", help="Enable supplementary LLM-as-a-judge")
     p_run.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR), help="Directory for run reports")
     p_run.add_argument("--csv-out", default=None, help="Optional CSV export path")
+    p_run.add_argument("--allow-incompatible", action="store_true", help="Override dataset-repository compatibility check")
 
     p_cmp = sub.add_parser("compare", help="Compare two saved benchmark runs")
     p_cmp.add_argument("--baseline", required=True, help="Baseline run_id")
@@ -59,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     p_exp.add_argument("--dataset", default=str(DEFAULT_DATASET), help="Path to benchmark JSON")
     p_exp.add_argument("--offline", action="store_true", help="Skip Gemini generation (retrieval only)")
     p_exp.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR), help="Directory for run reports")
+    p_exp.add_argument("--allow-incompatible", action="store_true", help="Override dataset-repository compatibility check")
 
     args = parser.parse_args(argv)
 
@@ -87,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
             reranker_max_candidates=args.reranker_cap,
             offline_mode=args.offline,
             use_llm_judge=args.llm_judge,
+            allow_incompatible=args.allow_incompatible,
         )
         print(f"Run ID: {report.run_id}")
         print(f"Passed: {report.passed_questions}/{report.total_questions}")
@@ -132,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
             repo_path=args.repo,
             runs_dir=args.runs_dir,
             offline_mode=args.offline or True,
+            allow_incompatible=args.allow_incompatible,
         )
         print(format_multi_experiment_markdown(comp))
         return 0

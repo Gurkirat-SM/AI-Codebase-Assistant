@@ -1,6 +1,7 @@
 """Regression comparison utilities for RAGBench runs."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Dict, List, Optional
 
 from backend.app.eval.schemas import (
@@ -9,6 +10,26 @@ from backend.app.eval.schemas import (
     MultiExperimentEntry,
     RegressionComparisonReport,
 )
+
+
+def _check_cross_context_warnings(
+    baseline: BenchmarkRunReport,
+    candidate: BenchmarkRunReport,
+) -> List[str]:
+    """Warn if two runs evaluated different datasets or different repositories."""
+    warnings: List[str] = []
+    if baseline.dataset_id != candidate.dataset_id or baseline.dataset_version != candidate.dataset_version:
+        warnings.append(
+            f"Dataset mismatch: baseline used '{baseline.dataset_id}' (v{baseline.dataset_version}), "
+            f"candidate used '{candidate.dataset_id}' (v{candidate.dataset_version})."
+        )
+    base_repo = (baseline.repo_name or Path(baseline.repo_path).name).lower()
+    cand_repo = (candidate.repo_name or Path(candidate.repo_path).name).lower()
+    if base_repo != cand_repo:
+        warnings.append(
+            f"Repository mismatch: baseline evaluated '{base_repo}', candidate evaluated '{cand_repo}'."
+        )
+    return warnings
 
 
 def compare_runs(
@@ -71,6 +92,7 @@ def compare_runs(
         improved_questions=improved_questions,
         regressed_questions=regressed_questions,
         unchanged_questions=unchanged_questions,
+        warnings=_check_cross_context_warnings(baseline, candidate),
     )
 
 
@@ -79,6 +101,12 @@ def format_comparison_markdown(comp: RegressionComparisonReport) -> str:
     lines = [
         f"### RAGBench Regression Report: `{comp.baseline_run_id}` → `{comp.candidate_run_id}`",
         "",
+    ]
+    for w in comp.warnings:
+        lines.append(f"> ⚠️ **Warning:** {w}")
+    if comp.warnings:
+        lines.append("")
+    lines.extend([
         f"- **Improved metrics ({len(comp.improved_metrics)}):** {', '.join(comp.improved_metrics) or 'None'}",
         f"- **Degraded metrics ({len(comp.degraded_metrics)}):** {', '.join(comp.degraded_metrics) or 'None'}",
         f"- **Improved questions ({len(comp.improved_questions)}):** {', '.join(comp.improved_questions) or 'None'}",
@@ -86,7 +114,7 @@ def format_comparison_markdown(comp: RegressionComparisonReport) -> str:
         "",
         "| Metric | Delta |",
         "| --- | ---: |",
-    ]
+    ])
     for k, v in comp.metric_deltas.items():
         sign = "+" if v > 0 else ""
         lines.append(f"| {k} | {sign}{v:.4f} |")
@@ -130,7 +158,7 @@ def _extract_entry(
             mean_reranking_sec=rerank_mean,
             mean_total_retrieval_sec=total_mean,
             tradeoff_verdict="baseline",
-        )
+        ), []
 
     b_agg = baseline.aggregate_retrieval
     b_lat = baseline.latency_stats
@@ -175,7 +203,7 @@ def _extract_entry(
         improved_questions=comp.improved_questions,
         regressed_questions=comp.regressed_questions,
         tradeoff_verdict=verdict,
-    )
+    ), comp.warnings
 
 
 def compare_multiple_runs(
@@ -186,11 +214,17 @@ def compare_multiple_runs(
     """Compare multiple candidate configurations against a baseline without favoring speed over quality."""
     label_map = labels or {}
     base_label = label_map.get(baseline.run_id, baseline.run_id)
-    entries = [_extract_entry(baseline, base_label)]
+    base_entry, _ = _extract_entry(baseline, base_label)
+    entries = [base_entry]
+    all_warnings: List[str] = []
 
     for cand in candidates:
         cand_label = label_map.get(cand.run_id, cand.run_id)
-        entries.append(_extract_entry(cand, cand_label, baseline=baseline))
+        entry, c_warnings = _extract_entry(cand, cand_label, baseline=baseline)
+        entries.append(entry)
+        for w in c_warnings:
+            if w not in all_warnings:
+                all_warnings.append(w)
 
     # Only recommend configs with non-negative quality and zero net question regressions
     eligible = [
@@ -210,6 +244,7 @@ def compare_multiple_runs(
         entries=entries,
         recommended_config=recommended,
         summary_note=note,
+        warnings=all_warnings,
     )
 
 
@@ -218,9 +253,15 @@ def format_multi_experiment_markdown(report: MultiExperimentComparisonReport) ->
     lines = [
         f"### RAGBench Multi-Config Comparison (Baseline: `{report.baseline_run_id}`)",
         "",
+    ]
+    for w in report.warnings:
+        lines.append(f"> ⚠️ **Warning:** {w}")
+    if report.warnings:
+        lines.append("")
+    lines.extend([
         "| Config | Pass Rate | Recall@K | Precision@K | MRR | File Hit | Symbol Hit | Rerank (s) | Total (s) | Verdict |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
-    ]
+    ])
     for e in report.entries:
         lines.append(
             f"| {e.label} | {e.pass_rate:.2%} | {e.mean_recall_at_k:.4f} | {e.mean_precision_at_k:.4f} | "

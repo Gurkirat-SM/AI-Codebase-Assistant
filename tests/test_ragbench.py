@@ -506,3 +506,138 @@ def test_multi_config_comparison_never_prefers_speed_over_quality():
     assert comp.recommended_config == "cap15"
     assert "cap15" in format_multi_experiment_markdown(comp)
 
+
+# ---------------------------------------------------------------------------
+# 6. Repository-Aware Dataset Compatibility & Cross-Repo Comparisons
+# ---------------------------------------------------------------------------
+
+def test_self_repo_dataset_compatibility():
+    from backend.app.eval.dataset_loader import check_dataset_compatibility
+
+    ds = load_dataset(Path("backend/app/eval/datasets/self_repo_benchmark.json"))
+    compat = check_dataset_compatibility(ds, Path("."))
+    assert compat.is_compatible is True
+    assert compat.compatibility_percentage == 100.0
+    assert compat.missing_files == []
+    assert compat.missing_symbols == []
+    assert compat.repo_mismatch_warning is None
+
+
+def test_external_repo_dataset_compatibility_and_save(tmp_path):
+    from backend.app.eval.dataset_loader import (
+        check_dataset_compatibility,
+        discover_datasets,
+        save_dataset,
+    )
+
+    ext_repo = tmp_path / "HandGestureRecognition-main"
+    ext_repo.mkdir()
+    (ext_repo / "gesture_predictor.py").write_text(
+        "class GesturePredictor:\n    def predict(self, landmarks):\n        return 'thumbs_up'\n",
+        encoding="utf-8",
+    )
+    (ext_repo / "app.py").write_text(
+        "from gesture_predictor import GesturePredictor\ndef main(): pass\n",
+        encoding="utf-8",
+    )
+
+    ext_ds = BenchmarkDataset(
+        dataset_id="hand-gesture-v1",
+        repo_name="HandGestureRecognition-main",
+        records=[
+            BenchmarkRecord(
+                question_id="HG1",
+                question="Where is GesturePredictor defined?",
+                category="file_symbol_lookup",
+                expected_files=["gesture_predictor.py"],
+                expected_symbols=["GesturePredictor", "predict"],
+            ),
+            BenchmarkRecord(
+                question_id="HG2",
+                question="What is the entry point?",
+                category="architecture",
+                expected_files=["app.py"],
+                expected_symbols=["main"],
+            ),
+        ],
+    )
+    compat = check_dataset_compatibility(ext_ds, ext_repo)
+    assert compat.is_compatible is True
+    assert compat.compatibility_percentage == 100.0
+    assert compat.target_repo_name == "HandGestureRecognition-main"
+    assert compat.missing_files == []
+    assert compat.missing_symbols == []
+
+    saved = save_dataset(ext_ds, tmp_path / "datasets" / "hand_gesture.json")
+    assert saved in discover_datasets(tmp_path / "datasets")
+
+
+def test_incompatible_dataset_rejected_by_runner(tmp_path):
+    import pytest
+    from backend.app.eval.dataset_loader import IncompatibleDatasetError, check_dataset_compatibility
+
+    ext_repo = tmp_path / "HandGestureRecognition-main"
+    ext_repo.mkdir()
+    (ext_repo / "main.py").write_text("def run(): pass\n", encoding="utf-8")
+
+    self_ds = load_dataset(Path("backend/app/eval/datasets/self_repo_benchmark.json"))
+    compat = check_dataset_compatibility(self_ds, ext_repo)
+    assert compat.is_compatible is False
+    assert compat.compatibility_percentage < 50.0
+    assert len(compat.missing_files) > 0
+    assert len(compat.missing_symbols) > 0
+    assert compat.repo_mismatch_warning is not None
+    assert "HandGestureRecognition-main" in compat.repo_mismatch_warning
+
+    mock_rag = MagicMock()
+    mock_rag.vector_store.total_chunks = 1
+    runner = RagBenchRunner(rag_service=mock_rag, runs_dir=tmp_path / "runs")
+    with pytest.raises(IncompatibleDatasetError):
+        runner.run_benchmark(dataset=self_ds, repo_path=ext_repo, offline_mode=True)
+
+
+def test_historical_comparison_warns_on_different_repos_and_datasets():
+    from backend.app.eval.schemas import (
+        BenchmarkConfigSnapshot,
+        BenchmarkRunReport,
+        StageRetrievalMetrics,
+    )
+
+    def _rep(run_id: str, ds_id: str, repo_name: str) -> BenchmarkRunReport:
+        m = StageRetrievalMetrics(
+            stage_name="final", k=5, recall_at_k=1.0, precision_at_k=1.0,
+            mrr=1.0, file_hit_rate=1.0, symbol_hit_rate=1.0,
+            source_code_rate=1.0, relevant_file_diversity=1,
+        )
+        return BenchmarkRunReport(
+            run_id=run_id,
+            timestamp="2026-11-30T00:00:00Z",
+            dataset_id=ds_id,
+            dataset_version="1.0.0",
+            repo_path=f"/repos/{repo_name}",
+            repo_name=repo_name,
+            config=BenchmarkConfigSnapshot(
+                embedding_model="e", reranker_model="r", gemini_model="g",
+                enable_hybrid=True, enable_reranker=True, enable_weighting=True,
+                rrf_k=60, bm25_weight=0.5, vector_weight=0.5,
+                reranker_top_n_candidates=20, reranker_max_candidates=25,
+                top_k=5, offline_mode=True,
+            ),
+            total_questions=1,
+            passed_questions=1,
+            failed_questions=0,
+            aggregate_retrieval={"pass_rate": 1.0, "mean_recall_at_k": 1.0, "mean_mrr": 1.0},
+            results=[],
+        )
+
+    r1 = _rep("run_1", "self-repo-golden-v1", "codebase_assistant")
+    r2 = _rep("run_2", "hand-gesture-v1", "HandGestureRecognition-main")
+
+    comp = compare_runs(r1, r2)
+    assert len(comp.warnings) == 2
+    assert any("Dataset mismatch" in w for w in comp.warnings)
+    assert any("Repository mismatch" in w for w in comp.warnings)
+    md = format_comparison_markdown(comp)
+    assert "Warning:" in md
+
+

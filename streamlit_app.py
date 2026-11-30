@@ -229,6 +229,7 @@ def reset_session():
     st.session_state.pending_prompt = None
     st.session_state.feedback_state = {}
     st.session_state.ragbench_last_report = None
+    st.session_state.ragbench_draft_records = []
 
 
 # ---------------------------------------------------------------------------
@@ -252,6 +253,7 @@ SESSION_STATE_DEFAULTS: Dict[str, Any] = {
     "cfg_enable_reranker": True,
     "cfg_enable_weighting": True,
     "ragbench_last_report": None,
+    "ragbench_draft_records": [],
 }
 
 
@@ -818,7 +820,14 @@ elif nav_selection == "⚙️ Settings":
 # ---------------------------------------------------------------------------
 elif nav_selection == "📈 RAGBench":
     import json as _json
-    from backend.app.eval.dataset_loader import load_dataset
+    from backend.app.eval.dataset_loader import (
+        DEFAULT_DATASETS_DIR,
+        check_dataset_compatibility,
+        discover_datasets,
+        load_dataset,
+        save_dataset,
+        validate_dataset_against_repo,
+    )
     from backend.app.eval.experiments import run_reranker_experiments
     from backend.app.eval.failure_analysis import analyze_failures
     from backend.app.eval.regression import (
@@ -828,7 +837,7 @@ elif nav_selection == "📈 RAGBench":
         format_multi_experiment_markdown,
     )
     from backend.app.eval.runner import DEFAULT_RUNS_DIR, RagBenchRunner, export_report_csv
-    from backend.app.eval.schemas import BenchmarkDataset
+    from backend.app.eval.schemas import BenchmarkDataset, BenchmarkRecord
 
     st.markdown(
         """
@@ -843,7 +852,18 @@ elif nav_selection == "📈 RAGBench":
     )
 
     runner = RagBenchRunner(runs_dir=DEFAULT_RUNS_DIR)
-    default_ds_path = Path("backend/app/eval/datasets/self_repo_benchmark.json")
+    default_ds_path = DEFAULT_DATASETS_DIR / "self_repo_benchmark.json"
+    discovered_paths = discover_datasets(DEFAULT_DATASETS_DIR)
+    ds_label_to_path: Dict[str, Path] = {}
+    for dp in discovered_paths:
+        try:
+            _meta = load_dataset(dp)
+            lbl = f"{_meta.dataset_id} ({_meta.repo_name} · {len(_meta.records)}q)"
+        except Exception:
+            lbl = dp.name
+        ds_label_to_path[lbl] = dp
+
+    ds_options = list(ds_label_to_path.keys()) + ["Upload Custom Dataset (.json)"]
 
     # 1. Dataset & Run Configuration Panel
     with st.container(border=True):
@@ -853,7 +873,7 @@ elif nav_selection == "📈 RAGBench":
         with cfg_col1:
             ds_source = st.selectbox(
                 "Benchmark Dataset",
-                options=["Built-in Golden Dataset (30 questions)", "Upload Custom Dataset (.json)"],
+                options=ds_options,
             )
             custom_ds_file = None
             if ds_source == "Upload Custom Dataset (.json)":
@@ -877,24 +897,68 @@ elif nav_selection == "📈 RAGBench":
             rb_rerank_cap = st.number_input("Reranker Candidate Cap", min_value=5, max_value=100, value=25, step=5)
             rb_llm_judge = st.toggle("Supplementary LLM Judge", value=False, disabled=rb_offline)
 
-        run_btn = st.button("🚀 Run Benchmark", type="primary", use_container_width=True)
-
-    if run_btn:
+        # Repository-Aware Compatibility Pre-Check
+        selected_ds: Optional[BenchmarkDataset] = None
+        compat_report = None
         try:
             if ds_source == "Upload Custom Dataset (.json)":
-                if custom_ds_file is None:
-                    st.error("Please upload a custom benchmark JSON file first.")
-                    st.stop()
-                ds = BenchmarkDataset.model_validate(_json.loads(custom_ds_file.getvalue().decode("utf-8")))
+                if custom_ds_file is not None:
+                    selected_ds = BenchmarkDataset.model_validate(
+                        _json.loads(custom_ds_file.getvalue().decode("utf-8"))
+                    )
             else:
-                ds = load_dataset(default_ds_path)
+                selected_ds = load_dataset(ds_label_to_path[ds_source])
+        except Exception as exc:
+            st.error(f"Failed to load selected dataset: {exc}")
 
+        override_incompat = False
+        can_run = True
+        if selected_ds is not None and Path(target_repo).exists():
+            compat_report = check_dataset_compatibility(selected_ds, target_repo)
+            st.markdown("##### 🛡️ Dataset-to-Repository Compatibility")
+            cc1, cc2, cc3, cc4 = st.columns(4)
+            cc1.metric("Target Repository", compat_report.target_repo_name)
+            cc2.metric("Dataset Target", compat_report.dataset_repo_name)
+            cc3.metric("Compatibility", f"{compat_report.compatibility_percentage:.1f}%")
+            cc4.metric(
+                "Files / Symbols Found",
+                f"{len(compat_report.compatible_files)}/{compat_report.total_expected_files} · "
+                f"{len(compat_report.compatible_symbols)}/{compat_report.total_expected_symbols}",
+            )
+
+            if compat_report.missing_files or compat_report.missing_symbols:
+                with st.expander("View Compatibility Details (Compatible vs Missing)", expanded=not compat_report.is_compatible):
+                    st.markdown(f"**Compatible Files ({len(compat_report.compatible_files)}):** `{compat_report.compatible_files}`")
+                    st.markdown(f"**Missing Files ({len(compat_report.missing_files)}):** `{compat_report.missing_files}`")
+                    st.markdown(f"**Compatible Symbols ({len(compat_report.compatible_symbols)}):** `{compat_report.compatible_symbols}`")
+                    st.markdown(f"**Missing Symbols ({len(compat_report.missing_symbols)}):** `{compat_report.missing_symbols}`")
+
+            if not compat_report.is_compatible:
+                st.error(
+                    compat_report.repo_mismatch_warning
+                    or "This dataset is incompatible with the selected repository."
+                )
+                override_incompat = st.checkbox(
+                    "⚠️ Override incompatibility and run anyway (results will not reflect true repository quality)",
+                    value=False,
+                )
+                can_run = override_incompat
+            elif compat_report.repo_mismatch_warning:
+                st.warning(compat_report.repo_mismatch_warning)
+        elif not Path(target_repo).exists():
+            st.warning(f"Target repository path `{target_repo}` does not exist.")
+            can_run = False
+
+        run_btn = st.button("🚀 Run Benchmark", type="primary", use_container_width=True, disabled=not can_run or selected_ds is None)
+
+    if run_btn and selected_ds is not None:
+        try:
             api_key = get_api_key()
             gemini_svc = GeminiService(api_key=api_key) if (not rb_offline and api_key) else None
 
-            with st.spinner(f"Running RAGBench on {len(ds.records)} questions..."):
+            with st.spinner(f"Running RAGBench on {len(selected_ds.records)} questions..."):
                 report = runner.run_benchmark(
-                    dataset=ds,
+                    dataset=selected_ds,
                     repo_path=target_repo,
                     top_k=int(rb_top_k),
                     enable_hybrid=rb_hybrid,
@@ -904,11 +968,100 @@ elif nav_selection == "📈 RAGBench":
                     reranker_max_candidates=int(rb_rerank_cap),
                     offline_mode=rb_offline,
                     use_llm_judge=rb_llm_judge,
+                    allow_incompatible=override_incompat,
                 )
             st.session_state.ragbench_last_report = report
             st.success(f"Completed run `{report.run_id}` ({report.passed_questions}/{report.total_questions} passed).")
         except Exception as exc:
             st.error(f"Benchmark run failed: {exc}")
+
+    # External Repository Dataset Creator
+    with st.expander("➕ Create Benchmark Dataset for Repository"):
+        st.caption(
+            "Build and validate a repository-specific benchmark dataset. "
+            "All expected files and symbols are verified against the target repository before saving."
+        )
+        new_ds_c1, new_ds_c2 = st.columns(2)
+        with new_ds_c1:
+            new_ds_id = st.text_input("Dataset ID", value=f"{Path(target_repo).name.lower()}-bench-v1")
+        with new_ds_c2:
+            new_ds_repo = st.text_input("Target Repo Name", value=st.session_state.get("repo_name") or Path(target_repo).name)
+
+        with st.form("ragbench_add_question_form", clear_on_submit=True):
+            fq_id = st.text_input("Question ID", value=f"Q{len(st.session_state.ragbench_draft_records) + 1:02d}")
+            fq_text = st.text_input("Question", placeholder="e.g. How does GesturePredictor load the classifier?")
+            fc1, fc2, fc3 = st.columns(3)
+            with fc1:
+                fq_cat = st.selectbox(
+                    "Category",
+                    options=["file_symbol_lookup", "implementation", "architecture", "execution_flow", "cross_file", "doc_vs_code"],
+                )
+            with fc2:
+                fq_diff = st.selectbox("Difficulty", options=["easy", "medium", "hard"], index=1)
+            with fc3:
+                fq_absent = st.checkbox("Expect Absent Feature", value=False)
+            fq_files = st.text_input("Expected Files (comma-separated relative paths)", placeholder="src/predictor.py, main.py")
+            fq_syms = st.text_input("Expected Symbols (comma-separated)", placeholder="GesturePredictor, predict")
+            fq_evid = st.text_input("Expected Evidence (comma-separated key terms)", placeholder="joblib.load, predict_proba")
+            add_q_submitted = st.form_submit_button("Add Question to Draft")
+
+        if add_q_submitted and fq_text.strip():
+            draft_rec = BenchmarkRecord(
+                question_id=fq_id.strip() or f"Q{len(st.session_state.ragbench_draft_records) + 1:02d}",
+                question=fq_text.strip(),
+                category=fq_cat,
+                expected_files=[x.strip() for x in fq_files.split(",") if x.strip()],
+                expected_symbols=[x.strip() for x in fq_syms.split(",") if x.strip()],
+                expected_evidence=[x.strip() for x in fq_evid.split(",") if x.strip()],
+                difficulty=fq_diff,
+                expect_absent=fq_absent,
+            )
+            st.session_state.ragbench_draft_records.append(draft_rec.model_dump())
+            st.success(f"Added `{draft_rec.question_id}` to draft ({len(st.session_state.ragbench_draft_records)} total).")
+
+        if st.session_state.ragbench_draft_records:
+            draft_ds = BenchmarkDataset(
+                dataset_id=new_ds_id.strip() or "custom-benchmark",
+                repo_name=new_ds_repo.strip() or Path(target_repo).name,
+                records=[BenchmarkRecord.model_validate(r) for r in st.session_state.ragbench_draft_records],
+            )
+            st.dataframe(
+                [
+                    {
+                        "ID": r.question_id,
+                        "Category": r.category,
+                        "Question": r.question,
+                        "Expected Files": ", ".join(r.expected_files),
+                        "Expected Symbols": ", ".join(r.expected_symbols),
+                    }
+                    for r in draft_ds.records
+                ],
+                use_container_width=True,
+            )
+            b_col1, b_col2, b_col3 = st.columns(3)
+            with b_col1:
+                if st.button("🔍 Validate Against Repository"):
+                    ok, errs = validate_dataset_against_repo(draft_ds, target_repo)
+                    if ok:
+                        st.success(f"All {len(draft_ds.records)} questions verified against `{target_repo}`!")
+                    else:
+                        st.error("Validation failed — unverified files or symbols detected:")
+                        for e in errs:
+                            st.write(f"- {e}")
+            with b_col2:
+                if st.button("💾 Save Validated Dataset"):
+                    ok, errs = validate_dataset_against_repo(draft_ds, target_repo)
+                    if not ok:
+                        st.error("Cannot save unverified dataset. Fix missing files/symbols first:")
+                        for e in errs:
+                            st.write(f"- {e}")
+                    else:
+                        saved_p = save_dataset(draft_ds, DEFAULT_DATASETS_DIR / f"{draft_ds.dataset_id}.json")
+                        st.success(f"Saved validated dataset to `{saved_p}`.")
+            with b_col3:
+                if st.button("🗑️ Clear Draft"):
+                    st.session_state.ragbench_draft_records = []
+                    st.rerun()
 
     # Load active report (latest session run or selected saved run)
     saved_runs = runner.list_runs()
@@ -928,6 +1081,18 @@ elif nav_selection == "📈 RAGBench":
     if active_report is not None:
         st.divider()
         st.markdown(f"#### 📋 Scorecard — `{active_report.run_id}`")
+        rep_compat = active_report.dataset_compatibility
+        compat_txt = f"{rep_compat.compatibility_percentage:.1f}%" if rep_compat else "N/A"
+        mode_txt = "Offline (Retrieval Only)" if active_report.config.offline_mode else "Online (Retrieval + Gemini)"
+        st.caption(
+            f"**Dataset:** `{active_report.dataset_id}` (v{active_report.dataset_version}) · "
+            f"**Repository:** `{active_report.repo_name or Path(active_report.repo_path).name}` · "
+            f"**Compatibility:** `{compat_txt}` · "
+            f"**Mode:** `{mode_txt}` · "
+            f"**Hybrid:** `{active_report.config.enable_hybrid}` | "
+            f"**Reranker:** `{active_report.config.enable_reranker}` (cap={active_report.config.reranker_max_candidates}) | "
+            f"**Weighting:** `{active_report.config.enable_weighting}`"
+        )
 
         agg_r = active_report.aggregate_retrieval
         agg_a = active_report.aggregate_answer_quality

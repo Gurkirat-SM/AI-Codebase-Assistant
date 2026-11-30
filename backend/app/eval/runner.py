@@ -15,6 +15,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from backend.app.core.config import get_settings
+from backend.app.eval.dataset_loader import (
+    IncompatibleDatasetError,
+    check_dataset_compatibility,
+)
 from backend.app.eval.metrics import (
     evaluate_answer_quality_deterministic,
     evaluate_answer_quality_with_llm_judge,
@@ -153,10 +157,23 @@ class RagBenchRunner:
         timeout_sec: Optional[float] = None,
         save_report: bool = True,
         indexed_file_line_counts: Optional[Dict[str, int]] = None,
+        allow_incompatible: bool = False,
+        min_compatibility_pct: float = 50.0,
     ) -> BenchmarkRunReport:
         """Execute all benchmark records against an isolated RagService instance."""
         settings = get_settings()
         target_repo = Path(repo_path).resolve()
+
+        compat = check_dataset_compatibility(
+            dataset=dataset,
+            repo_path=target_repo,
+            min_compatibility_pct=min_compatibility_pct,
+        )
+        if not compat.is_compatible and not allow_incompatible:
+            raise IncompatibleDatasetError(
+                compat.repo_mismatch_warning
+                or f"Dataset '{dataset.dataset_id}' is incompatible with '{target_repo.name}' ({compat.compatibility_percentage:.1f}%)."
+            )
 
         use_hybrid = enable_hybrid if enable_hybrid is not None else settings.ENABLE_HYBRID_SEARCH
         use_reranker = enable_reranker if enable_reranker is not None else settings.ENABLE_RERANKER
@@ -390,6 +407,8 @@ class RagBenchRunner:
             dataset_id=dataset.dataset_id,
             dataset_version=dataset.version,
             repo_path=str(target_repo),
+            repo_name=target_repo.name,
+            dataset_compatibility=compat,
             config=config_snapshot,
             total_questions=total_q,
             passed_questions=passed_q,
